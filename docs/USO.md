@@ -42,25 +42,35 @@ Para usar a interface fora da raiz do repositório, instale o pacote com `python
 
 O comando `make-demo` produz o checkpoint localmente, sem baixar pesos. O código inicializa as matrizes de embeddings, atenção e MLP de forma determinística com seed 2027. A projeção para o vocabulário é ajustada por regressão ridge a partir dos estados do decoder nas duas frases de exemplo. O checkpoint usa o mesmo formato `.npz` que o motor lê para inferência, com configuração, vocabulário e tensores `float32`.
 
-Os resultados documentados correspondem às duas frases usadas no ajuste. O vocabulário é composto de caracteres que ocorrem nessas frases, além dos tokens de início e fim. Caracteres fora do vocabulário geram erro. Outros prompts válidos podem produzir textos sem sentido. O motor usa o formato de checkpoint do próprio projeto e recalcula o prefixo inteiro a cada passo de geração.
+Os resultados documentados correspondem às duas frases usadas no ajuste. O vocabulário é composto de caracteres que ocorrem nessas frases, além dos tokens de início e fim. Caracteres fora do vocabulário geram erro. Outros prompts válidos podem produzir textos sem sentido. O motor usa o formato de checkpoint `.npz` do próprio projeto e, por padrão (`use_cache=True`), executa *prefill* do prompt seguido de decodificação incremental com `KVCache` por camada em ambos os backends (NumPy e C), sem recalcular o prefixo a cada novo token.
 
 ## Atenção em C
 
-O backend C é opcional e executa o produto escalar escalado, a máscara causal, o softmax e a combinação dos valores da atenção. O restante da inferência roda em Python e NumPy.
+O backend C é opcional e executa o produto escalar escalado, a máscara causal, o softmax e a combinação dos valores da atenção tanto no *prefill* quanto nos passos incrementais do KV Cache. O restante da inferência roda em Python e NumPy.
 
-No Linux ou macOS, use um compilador C disponível no terminal. No Windows, execute em um terminal **x64 Native Tools Command Prompt for Visual Studio** com as ferramentas C++ e o Windows SDK instalados. Use o Python do ambiente virtual nesse terminal.
+No Linux ou macOS, o compilador é detectado automaticamente na ordem `cc`, `clang`, `gcc` (ou via `CC` / `--cc`). No Windows, o script procura automaticamente `cl`, `clang-cl`, `gcc` e `clang` no `PATH` — para usar MSVC, execute em um terminal **x64 Native Tools Command Prompt for Visual Studio** com as ferramentas C++ e o Windows SDK instalados, ou tenha `gcc`/`clang` disponível no `PATH`.
 
 ```sh
 python -m microgpt.build_native
 python -m microgpt generate demo.npz --prompt MicroGPT --max-new-tokens 24 --backend c
 ```
 
-Use `--backend auto` para selecionar C quando a biblioteca puder ser carregada e recorrer ao NumPy caso contrário. `--backend numpy` sempre usa a implementação de referência. `--backend c` exige a biblioteca nativa e informa um erro se ela estiver indisponível.
+Use `--backend auto` para selecionar C quando a biblioteca nativa compatível puder ser carregada e recorrer ao NumPy caso contrário. `--backend numpy` sempre usa a implementação de referência. `--backend c` exige a biblioteca nativa e informa um erro se ela estiver indisponível ou desatualizada.
 
 ## Validar
+
+Para instalar também as ferramentas de desenvolvimento (`pytest` e `ruff`) em modo editável:
+
+```sh
+python -m pip install -e ".[dev]"
+ruff check microgpt tests
+python -m pytest -v
+```
+
+Também é possível rodar a suíte apenas com a biblioteca padrão:
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-A suíte cobre a comparação dos logits com uma implementação independente em `float64`, a invariância do prefixo causal, a tokenização, os checkpoints e a geração pelo CLI. Sem a biblioteca C, a suíte pula os três testes que dependem dela. Depois da compilação, rode a mesma suíte para verificar a equivalência numérica e a geração com os dois backends.
+A suíte cobre logits comparados com um oráculo em `float64`, invariância do prefixo causal, equivalência do `KVCache` (com e sem cache, em 1 e múltiplas camadas), tokenização, checkpoints, detecção de compilador e geração pelo CLI. Depois de compilar o backend C, rode a mesma suíte para executar também a comparação numérica e de KV Cache entre os backends. O workflow em `.github/workflows/ci.yml` executa lint, testes em NumPy, compilação do kernel C e testes completos em Linux e Windows.

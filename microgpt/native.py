@@ -17,7 +17,7 @@ def _library_path() -> Path:
 def _load_kernel():
     try:
         library = ctypes.CDLL(str(_library_path()))
-        kernel = library.microgpt_causal_attention
+        kernel = library.microgpt_causal_attention_v2
     except (OSError, AttributeError):
         return None
 
@@ -25,7 +25,7 @@ def _load_kernel():
     scratch = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags=("C_CONTIGUOUS", "ALIGNED"))
     kernel.argtypes = [
         array, array, array, array, scratch,
-        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
     ]
     kernel.restype = None
     return kernel
@@ -35,7 +35,12 @@ def is_available() -> bool:
     return _load_kernel() is not None
 
 
-def causal_attention(q: np.ndarray, k: np.ndarray, v: np.ndarray) -> np.ndarray:
+def causal_attention(
+    q: np.ndarray,
+    k: np.ndarray,
+    v: np.ndarray,
+    past_tokens: int = 0,
+) -> np.ndarray:
     """Apply the C kernel to float32 arrays ordered by head, token and channel."""
     for tensor in (q, k, v):
         if (
@@ -46,13 +51,24 @@ def causal_attention(q: np.ndarray, k: np.ndarray, v: np.ndarray) -> np.ndarray:
             or not tensor.flags.aligned
         ):
             raise ValueError("q, k and v must be aligned C-contiguous float32 arrays of rank 3")
-    if q.shape != k.shape or q.shape != v.shape or not all(q.shape):
-        raise ValueError("q, k and v must have the same nonempty shape")
+    if isinstance(past_tokens, (bool, np.bool_)) or not isinstance(past_tokens, (int, np.integer)):
+        raise ValueError("past_tokens must be a non-negative integer")
+    past = int(past_tokens)
+    if (
+        past < 0
+        or not all(q.shape)
+        or not all(k.shape)
+        or k.shape != v.shape
+        or q.shape[0] != k.shape[0]
+        or q.shape[2] != k.shape[2]
+        or k.shape[1] != past + q.shape[1]
+    ):
+        raise ValueError("q, k and v must have compatible non-empty shapes for past_tokens")
 
     kernel = _load_kernel()
     if kernel is None:
         raise ValueError("C attention backend is unavailable; build it with python -m microgpt.build_native")
     output = np.empty_like(q)
-    scratch = np.empty(q.shape[1], dtype=np.float64)
-    kernel(q, k, v, output, scratch, *q.shape)
+    scratch = np.empty(k.shape[1], dtype=np.float64)
+    kernel(q, k, v, output, scratch, q.shape[0], q.shape[1], k.shape[1], q.shape[2], past)
     return output

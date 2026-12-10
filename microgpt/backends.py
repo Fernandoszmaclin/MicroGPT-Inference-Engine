@@ -8,7 +8,6 @@ import numpy as np
 
 from .config import as_int
 
-
 Attention = Callable[[np.ndarray, np.ndarray, np.ndarray, int], np.ndarray]
 
 

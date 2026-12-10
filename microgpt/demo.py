@@ -9,7 +9,6 @@ from .config import GPTConfig
 from .model import GPTModel
 from .tokenizer import CharacterTokenizer
 
-
 DEMO_CORPUS = ("MicroGPT: ola, mundo!", "MiniApps: viva o codigo!")
 
 

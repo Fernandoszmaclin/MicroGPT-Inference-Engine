@@ -67,7 +67,9 @@ def causal_attention(
 
     kernel = _load_kernel()
     if kernel is None:
-        raise ValueError("C attention backend is unavailable; build it with python -m microgpt.build_native")
+        raise ValueError(
+            "C attention backend is unavailable; build it with python -m microgpt.build_native"
+        )
     output = np.empty_like(q)
     scratch = np.empty(k.shape[1], dtype=np.float64)
     kernel(q, k, v, output, scratch, q.shape[0], q.shape[1], k.shape[1], q.shape[2], past)

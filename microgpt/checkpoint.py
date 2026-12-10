@@ -10,7 +10,6 @@ import numpy as np
 from .config import GPTConfig
 from .tokenizer import CharacterTokenizer
 
-
 _FORMAT_VERSION = 1
 _METADATA = "metadata"
 _MAX_METADATA_BYTES = 1_048_576

@@ -93,8 +93,9 @@ class GPTModel:
             if not isinstance(cache, KVCache) or cache.config != config:
                 raise ValueError("cache must be a KVCache matching this model's config")
             if cache.length + ids.size > config.context_size:
+                total = cache.length + ids.size
                 raise ValueError(
-                    f"sequence length {cache.length + ids.size} exceeds context_size {config.context_size}"
+                    f"sequence length {total} exceeds context_size {config.context_size}"
                 )
         past = 0 if cache is None else cache.length
         x = params["token_embedding"][ids] + params["position_embedding"][past : past + ids.size]
@@ -119,7 +120,11 @@ class GPTModel:
                 .transpose(1, 0, 2)
                 .reshape(ids.size, config.model_dim)
             )
-            x = x + attended @ params[prefix + "attention_out_weight"] + params[prefix + "attention_out_bias"]
+            x = (
+                x
+                + attended @ params[prefix + "attention_out_weight"]
+                + params[prefix + "attention_out_bias"]
+            )
 
             normalized = _layer_norm(
                 x, params[prefix + "mlp_norm_weight"], params[prefix + "mlp_norm_bias"]

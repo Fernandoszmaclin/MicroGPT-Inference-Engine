@@ -9,6 +9,9 @@ description = "A small GPT inference engine with a NumPy reference implementatio
 requires-python = ">=3.11"
 dependencies = ["numpy>=2.3,<3"]
 
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.8"]
+
 [project.scripts]
 microgpt = "microgpt.cli:main"
 
@@ -17,3 +20,10 @@ include = ["microgpt"]
 
 [tool.setuptools.package-data]
 microgpt = ["attention.c"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 105
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

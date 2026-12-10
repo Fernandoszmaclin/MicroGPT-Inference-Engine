@@ -2,6 +2,15 @@
 
 from dataclasses import dataclass, fields
 
+import numpy as np
+
+
+def as_int(value: object, name: str) -> int:
+    """Validate that value is an integer (accepting NumPy integers, rejecting booleans)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"{name} must be an integer")
+    return int(value)
+
 
 @dataclass(frozen=True)
 class GPTConfig:
@@ -14,9 +23,13 @@ class GPTConfig:
 
     def __post_init__(self):
         for field in fields(self):
-            value = getattr(self, field.name)
-            if type(value) is not int or value < 1:
+            try:
+                value = as_int(getattr(self, field.name), field.name)
+            except ValueError as error:
+                raise ValueError(f"{field.name} must be a positive integer") from error
+            if value < 1:
                 raise ValueError(f"{field.name} must be a positive integer")
+            object.__setattr__(self, field.name, value)
         if self.vocab_size < 3:
             raise ValueError("vocab_size must allow BOS, EOS and at least one character")
         if self.model_dim % self.num_heads:

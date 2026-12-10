@@ -6,14 +6,14 @@ from math import sqrt
 
 import numpy as np
 
+from .config import as_int
+
 
 Attention = Callable[[np.ndarray, np.ndarray, np.ndarray, int], np.ndarray]
 
 
 def _validate_past_tokens(past_tokens: int) -> int:
-    if isinstance(past_tokens, (bool, np.bool_)) or not isinstance(past_tokens, (int, np.integer)):
-        raise ValueError("past_tokens must be a non-negative integer")
-    value = int(past_tokens)
+    value = as_int(past_tokens, "past_tokens")
     if value < 0:
         raise ValueError("past_tokens must be a non-negative integer")
     return value

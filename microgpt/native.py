@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .config import as_int
+
 
 def _library_path() -> Path:
     suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
@@ -51,9 +53,7 @@ def causal_attention(
             or not tensor.flags.aligned
         ):
             raise ValueError("q, k and v must be aligned C-contiguous float32 arrays of rank 3")
-    if isinstance(past_tokens, (bool, np.bool_)) or not isinstance(past_tokens, (int, np.integer)):
-        raise ValueError("past_tokens must be a non-negative integer")
-    past = int(past_tokens)
+    past = as_int(past_tokens, "past_tokens")
     if (
         past < 0
         or not all(q.shape)

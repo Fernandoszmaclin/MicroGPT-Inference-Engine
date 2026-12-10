@@ -11,7 +11,11 @@ import numpy as np
 from microgpt import GPTModel
 from microgpt.backends import causal_attention_numpy, resolve_attention
 from microgpt.native import _load_kernel, causal_attention, is_available
-from test_microgpt import sample_model
+
+try:
+    from tests.test_microgpt import sample_model
+except ImportError:
+    from test_microgpt import sample_model
 
 
 class TestBackendSelection(unittest.TestCase):

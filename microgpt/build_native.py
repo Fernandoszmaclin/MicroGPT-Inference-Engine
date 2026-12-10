@@ -11,14 +11,28 @@ from tempfile import TemporaryDirectory
 from .native import _library_path
 
 
+def resolve_compiler(compiler: str | None = None, *, platform: str | None = None) -> str:
+    selected = compiler if compiler is not None else os.environ.get("CC") or None
+    if selected is not None:
+        executable = shutil.which(selected)
+        if executable is None:
+            raise ValueError(f"compiler {selected!r} was not found on PATH")
+        return executable
+
+    target = sys.platform if platform is None else platform
+    candidates = ("cl", "clang-cl", "gcc", "clang") if target == "win32" else ("cc", "clang", "gcc")
+    for candidate in candidates:
+        executable = shutil.which(candidate)
+        if executable is not None:
+            return executable
+    tried = ", ".join(candidates)
+    raise ValueError(f"no C compiler found on PATH (tried: {tried}); set CC or pass --cc")
+
+
 def build_native(compiler: str | None = None) -> Path:
     destination = _library_path().resolve()
     source = destination.with_name("attention.c")
-    if compiler is None:
-        compiler = os.environ.get("CC") or ("cl" if sys.platform == "win32" else "cc")
-    executable = shutil.which(compiler)
-    if executable is None:
-        raise ValueError(f"compiler {compiler!r} was not found on PATH")
+    executable = resolve_compiler(compiler)
 
     with TemporaryDirectory(prefix="microgpt-", dir=destination.parent) as temp:
         output = Path(temp) / destination.name

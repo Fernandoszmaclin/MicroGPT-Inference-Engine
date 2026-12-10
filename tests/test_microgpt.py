@@ -10,14 +10,15 @@ from microgpt import (
     CharacterTokenizer,
     GPTConfig,
     GPTModel,
+    KVCache,
     load_checkpoint,
     save_checkpoint,
 )
 
 
-def sample_model():
+def sample_model(num_layers: int = 1):
     tokenizer = CharacterTokenizer("abç")
-    config = GPTConfig(tokenizer.vocab_size, 5, 4, 2, 1, 6)
+    config = GPTConfig(tokenizer.vocab_size, 5, 4, 2, num_layers, 6)
     rng = np.random.default_rng(28)
 
     def weights(*shape):
@@ -31,17 +32,18 @@ def sample_model():
         "lm_head_weight": weights(4, 5),
         "lm_head_bias": weights(5),
     }
-    for name in ("attention_norm", "mlp_norm"):
-        parameters[f"layers.0.{name}_weight"] = weights(4) + 1.0
-        parameters[f"layers.0.{name}_bias"] = weights(4)
-    for name, dimensions in (
-        ("qkv", (4, 12)),
-        ("attention_out", (4, 4)),
-        ("mlp_in", (4, 6)),
-        ("mlp_out", (6, 4)),
-    ):
-        parameters[f"layers.0.{name}_weight"] = weights(*dimensions)
-        parameters[f"layers.0.{name}_bias"] = weights(dimensions[-1])
+    for layer in range(num_layers):
+        for name in ("attention_norm", "mlp_norm"):
+            parameters[f"layers.{layer}.{name}_weight"] = weights(4) + 1.0
+            parameters[f"layers.{layer}.{name}_bias"] = weights(4)
+        for name, dimensions in (
+            ("qkv", (4, 12)),
+            ("attention_out", (4, 4)),
+            ("mlp_in", (4, 6)),
+            ("mlp_out", (6, 4)),
+        ):
+            parameters[f"layers.{layer}.{name}_weight"] = weights(*dimensions)
+            parameters[f"layers.{layer}.{name}_bias"] = weights(dimensions[-1])
     return config, tokenizer, parameters
 
 
@@ -151,6 +153,139 @@ class TestMicroGPT(unittest.TestCase):
             self.model.generate(prompt, max_new_tokens=3, eos_token_id=predicted),
             [],
         )
+
+    def test_kv_cache_matches_full_logits_single_and_multi_layer(self):
+        for num_layers in (1, 2):
+            with self.subTest(num_layers=num_layers):
+                config, tokenizer, parameters = sample_model(num_layers=num_layers)
+                model = GPTModel(config, parameters, backend="numpy")
+                ids = [tokenizer.bos_token_id, *tokenizer.encode("abça")]
+                full = model.logits(ids)
+
+                # Prefill + 1-token incremental decode
+                cache = model.new_cache()
+                self.assertIsInstance(cache, KVCache)
+                self.assertEqual(cache.length, 0)
+                parts = [model.logits(ids[:2], cache=cache)]
+                self.assertEqual(cache.length, 2)
+                for token in ids[2:]:
+                    parts.append(model.logits([token], cache=cache))
+                self.assertEqual(cache.length, len(ids))
+                np.testing.assert_allclose(np.concatenate(parts, axis=0), full, rtol=3e-5, atol=3e-6)
+
+                # Multi-token chunk continuation
+                chunk_cache = model.new_cache()
+                chunk_parts = [
+                    model.logits(ids[:2], cache=chunk_cache),
+                    model.logits(ids[2:4], cache=chunk_cache),
+                    model.logits(ids[4:], cache=chunk_cache),
+                ]
+                self.assertEqual(chunk_cache.length, len(ids))
+                np.testing.assert_allclose(
+                    np.concatenate(chunk_parts, axis=0), full, rtol=3e-5, atol=3e-6
+                )
+
+    def test_kv_cache_reset_and_error_atomicity(self):
+        first_ids = self.tokenizer.encode("abça")
+        second_ids = self.tokenizer.encode("çba")
+        cache = self.model.new_cache()
+        self.model.logits(first_ids[:3], cache=cache)
+        self.assertEqual(cache.length, 3)
+
+        # Overflow must fail without mutating cache.length
+        with self.assertRaises(ValueError):
+            self.model.logits(first_ids[:3], cache=cache)
+        self.assertEqual(cache.length, 3)
+
+        # Invalid token ID must fail without mutating cache.length
+        with self.assertRaises(ValueError):
+            self.model.logits([self.config.vocab_size], cache=cache)
+        self.assertEqual(cache.length, 3)
+
+        # Continuing after failed calls still matches full logits
+        tail = self.model.logits([first_ids[3]], cache=cache)
+        np.testing.assert_allclose(tail, self.model.logits(first_ids)[3:], rtol=3e-5, atol=3e-6)
+
+        # Reset allows clean reuse with zero bleed from previous sequence
+        cache.reset()
+        self.assertEqual(cache.length, 0)
+        reused = np.concatenate([
+            self.model.logits(second_ids[:1], cache=cache),
+            self.model.logits(second_ids[1:], cache=cache),
+        ], axis=0)
+        np.testing.assert_allclose(reused, self.model.logits(second_ids), rtol=3e-5, atol=3e-6)
+
+        # Mismatched config or non-cache object raises ValueError
+        other_config = GPTConfig(self.config.vocab_size, 5, 4, 2, 2, 6)
+        with self.assertRaises(ValueError):
+            self.model.logits(second_ids[:1], cache=KVCache(other_config))
+        with self.assertRaises(ValueError):
+            self.model.logits(second_ids[:1], cache="not-a-cache")  # type: ignore[arg-type]
+
+    def test_generate_with_cache_matches_uncached_and_handles_zero_limit(self):
+        prompt = self.tokenizer.encode("ab")
+        for kwargs in (
+            {"max_new_tokens": 10},
+            {"max_new_tokens": 3, "temperature": 1.1, "seed": 42},
+        ):
+            with self.subTest(kwargs=kwargs):
+                cached = self.model.generate(prompt, use_cache=True, **kwargs)
+                uncached = self.model.generate(prompt, use_cache=False, **kwargs)
+                self.assertEqual(cached, uncached)
+
+        predicted = int(np.argmax(self.model.logits(prompt)[-1]))
+        self.assertEqual(
+            self.model.generate(prompt, max_new_tokens=3, eos_token_id=predicted, use_cache=True),
+            [],
+        )
+        self.assertEqual(self.model.generate(prompt, max_new_tokens=0, use_cache=True), [])
+        full_prompt = self.tokenizer.encode("abçab")
+        self.assertEqual(self.model.generate(full_prompt, max_new_tokens=5, use_cache=True), [])
+        with self.assertRaises(ValueError):
+            self.model.generate(prompt, max_new_tokens=1, use_cache=1)  # type: ignore[arg-type]
+
+    def test_numpy_integers_accepted_and_booleans_rejected(self):
+        config = GPTConfig(
+            np.int64(self.config.vocab_size),
+            np.int32(5),
+            np.int64(4),
+            np.int32(2),
+            np.int64(1),
+            np.int64(6),
+        )
+        self.assertEqual(config, self.config)
+        self.assertTrue(all(type(getattr(config, name)) is int for name in (
+            "vocab_size", "context_size", "model_dim", "num_heads", "num_layers", "mlp_dim",
+        )))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "np_int.npz"
+            save_checkpoint(path, config, self.tokenizer, self.parameters)
+            loaded_config, _, _ = load_checkpoint(path)
+            self.assertEqual(loaded_config, self.config)
+
+        prompt = self.tokenizer.encode("ab")
+        result = self.model.generate(
+            prompt,
+            max_new_tokens=np.int64(2),
+            temperature=0.8,
+            seed=np.int64(7),
+            eos_token_id=np.int32(0),
+        )
+        self.assertEqual(
+            result,
+            self.model.generate(prompt, max_new_tokens=2, temperature=0.8, seed=7, eos_token_id=0),
+        )
+
+        for bad_bool in (True, False, np.bool_(True)):
+            with self.subTest(bad_bool=bad_bool):
+                with self.assertRaises(ValueError):
+                    GPTConfig(5, 5, 4, 2, bad_bool, 6)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    self.model.generate(prompt, max_new_tokens=bad_bool)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    self.model.generate(prompt, max_new_tokens=1, eos_token_id=bad_bool)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    self.model.generate(prompt, max_new_tokens=1, temperature=1.0, seed=bad_bool)  # type: ignore[arg-type]
 
     def test_cli_builds_checkpoint_and_generates_demo(self):
         def run(*args):

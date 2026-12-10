@@ -124,3 +124,28 @@ class TestNativeAttention(unittest.TestCase):
                     self.assertEqual(
                         subprocess.check_output([*generate, "--backend", backend]), expected
                     )
+
+    def test_native_kv_cache_matches_numpy_multi_layer(self):
+        config, tokenizer, parameters = sample_model(num_layers=2)
+        ids = [tokenizer.bos_token_id, *tokenizer.encode("abça")]
+        numpy_model = GPTModel(config, parameters, backend="numpy")
+        native_model = GPTModel(config, parameters, backend="c")
+        reference = numpy_model.logits(ids)
+
+        cache = native_model.new_cache()
+        parts = [native_model.logits(ids[:1], cache=cache)]
+        for token in ids[1:]:
+            parts.append(native_model.logits([token], cache=cache))
+        self.assertEqual(cache.length, len(ids))
+        np.testing.assert_allclose(np.concatenate(parts, axis=0), reference, rtol=3e-5, atol=3e-6)
+
+        prompt = ids[:2]
+        for kwargs in (
+            {"max_new_tokens": 3},
+            {"max_new_tokens": 3, "temperature": 0.9, "seed": 17},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(
+                    native_model.generate(prompt, use_cache=True, **kwargs),
+                    native_model.generate(prompt, use_cache=False, **kwargs),
+                )
